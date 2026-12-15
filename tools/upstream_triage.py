@@ -31,6 +31,7 @@ Two signals drive the sort:
    counts as removed too.
 
 Usage: python tools/upstream_triage.py [--remote upstream] [--branch master]
+       [--max-chars N] [--log-full-report]
 Exits 0 always (a report, not a gate). Prints a note to stderr and exits 0 if
 the upstream ref is unavailable, so a scheduled job degrades gracefully.
 """
@@ -147,13 +148,62 @@ def commit_cell(short: str, sha: str, slug: str | None) -> str:
     return f"`{short}`"
 
 
+def bound_report(lines: list[str], max_chars: int | None) -> list[str]:
+    """Keep an oversized report within a destination's text limit."""
+    if max_chars is None or len("\n".join(lines)) + 1 <= max_chars:
+        return lines
+
+    marker = (
+        "> Report truncated to fit the issue limit. See the linked Actions run "
+        "logs for the complete triage report."
+    )
+    kept: list[str] = []
+    fence_open = False
+    details_open = False
+    for line in lines:
+        next_fence_open = fence_open ^ line.strip().startswith("```")
+        next_details_open = details_open
+        if "<details>" in line:
+            next_details_open = True
+        if "</details>" in line:
+            next_details_open = False
+
+        candidate = [*kept, line]
+        closures = (["```"] if next_fence_open else []) + (
+            ["</details>"] if next_details_open else []
+        )
+        suffix = [*closures[:1], marker, *closures[1:]]
+        if len("\n".join([*candidate, *suffix])) + 1 > max_chars:
+            break
+        kept.append(line)
+        fence_open = next_fence_open
+        details_open = next_details_open
+
+    if fence_open:
+        kept.append("```")
+    kept.append(marker)
+    if details_open:
+        kept.append("</details>")
+    return kept
+
+
 def main() -> int:
     _force_utf8_output()
     ap = argparse.ArgumentParser()
     ap.add_argument("--remote", default="upstream")
     ap.add_argument("--branch", default="master")
     ap.add_argument("--wontport", default=".github/upstream-wontport.txt")
+    ap.add_argument(
+        "--max-chars", type=int,
+        help="maximum report length (useful for destinations with text limits)",
+    )
+    ap.add_argument(
+        "--log-full-report", action="store_true",
+        help="write the complete report to stderr when the stdout report is truncated",
+    )
     args = ap.parse_args()
+    if args.max_chars is not None and args.max_chars < 256:
+        ap.error("--max-chars must be at least 256")
     ref = f"{args.remote}/{args.branch}"
     slug = remote_slug(args.remote)
     wontport = load_wontport(args.wontport)
@@ -266,17 +316,23 @@ def main() -> int:
         lines.append("")
         lines.append("_None._")
 
-    print("\n".join(lines))
-    _print_crossref(args.remote, args.branch)
+    lines.extend(["", _crossref_line(args.remote, args.branch)])
+    bounded_lines = bound_report(lines, args.max_chars)
+    if args.log_full_report and bounded_lines != lines:
+        print("\n".join(lines), file=sys.stderr)
+    print("\n".join(bounded_lines))
     return 0
 
 
-def _print_crossref(remote: str, branch: str) -> None:
-    print()
-    print(
+def _crossref_line(remote: str, branch: str) -> str:
+    return (
         "_For personalized-file version stamps (which methodology files changed), "
         f"run `python tools/check_upstream_updates.py --remote {shlex.quote(remote)} --branch {shlex.quote(branch)}`._"
     )
+
+
+def _print_crossref(remote: str, branch: str) -> None:
+    print(f"\n{_crossref_line(remote, branch)}")
 
 
 if __name__ == "__main__":

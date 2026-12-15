@@ -306,6 +306,26 @@ class MissingUpstreamRefTests(TriageRepoFixture):
         self.assertIn("was not available", result.stdout)
 
 
+class BoundedReportTests(TriageRepoFixture):
+    def test_report_respects_character_limit_and_closes_markdown(self):
+        for i in range(12):
+            self.write("kept.py", f"print({i})\n")
+            self.commit(f"upstream: add a change with a long subject {i} " + "x" * 100)
+        self.set_upstream_to_head()
+        git(self.root, "reset", "--hard", "HEAD~12")
+
+        result = self.run_triage("--max-chars", "1000", "--log-full-report")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(len(result.stdout), 1000)
+        self.assertIn("Report truncated to fit the issue limit", result.stdout)
+        self.assertIn("Upstream `upstream/master` has", result.stdout)
+        self.assertGreater(len(result.stderr), 1000)
+        self.assertIn("Probably skip", result.stderr)
+        self.assertEqual(result.stdout.count("```") % 2, 0)
+        self.assertEqual(result.stdout.count("<details>"), result.stdout.count("</details>"))
+
+
 class WorkflowGuardTests(unittest.TestCase):
     """The workflow must no-op on the upstream template, so a template clone
     never opens an issue by surprise. GitHub Actions can't run offline, so we
@@ -321,6 +341,10 @@ class WorkflowGuardTests(unittest.TestCase):
         # A cross-repo PAT is what let an early run write outside its own repo;
         # the built-in token can't. Make sure no PAT secret sneaks back in.
         self.assertNotIn("secrets.", text)
+
+    def test_workflow_caps_issue_body_and_logs_full_report(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("--max-chars 60000 --log-full-report", text)
 
     def test_actions_are_sha_pinned(self):
         text = WORKFLOW.read_text(encoding="utf-8")

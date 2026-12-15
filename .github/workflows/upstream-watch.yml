@@ -65,7 +65,8 @@ jobs:
           {
             echo "_Last checked: $(date -u '+%Y-%m-%d %H:%M UTC') · [run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})_"
             echo
-            python tools/upstream_triage.py --remote upstream --branch master
+            python tools/upstream_triage.py --remote upstream --branch master \
+              --max-chars 60000 --log-full-report
           } > report.md
           cat report.md
 
